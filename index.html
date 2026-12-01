@@ -840,6 +840,7 @@ const Sonido = (() => {
 /* =========================================================
    4. CONEXIÓN CON LA CLASIFICACIÓN (Supabase)
    ========================================================= */
+let ultimoError = "";
 const Red = (() => {
   const params = new URLSearchParams(location.search);
   const url = (params.get("servidor") || CONFIG.SUPABASE_URL || "").replace(/\/+$/, ""), key = params.get("clave") || CONFIG.SUPABASE_KEY;
@@ -853,13 +854,13 @@ const Red = (() => {
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 9000);
     try {
       const r = await fetch(url + "/rest/v1/" + ruta, Object.assign({ signal: ctl.signal }, op));
-      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (!r.ok) { let det = ""; try { det = (await r.text()).slice(0, 160); } catch (e) {} ultimoError = "HTTP " + r.status + " " + det; throw new Error(ultimoError); }
       return r.status === 201 || r.status === 204 ? null : r.json();
     } finally { clearTimeout(t); }
   }
   return {
     activa,
-    enviar: i => pedir("intentos", { method: "POST", headers: cab({ Prefer: "return=minimal" }), body: JSON.stringify(i) }),
+    enviar: i => pedir("intentos", { method: "POST", headers: cab({ Prefer: "return=minimal" }), body: JSON.stringify({ alumno: i.alumno, nivel: i.nivel, aciertos: i.aciertos, puntos: i.puntos }) }),
     intentosDe: n => pedir("intentos?select=nivel,aciertos,puntos&alumno=eq." + encodeURIComponent(n), { headers: cab() }),
     ranking: () => pedir("ranking?select=*&order=puntos.desc,aciertos.desc&limit=300", { headers: cab() })
   };
@@ -868,8 +869,8 @@ async function vaciarPendientes() {
   if (!Red.activa) return;
   const pend = Local.datos().pendientes;
   for (const p of pend) {
-    try { await Red.enviar(p); Local.cambiar(d => d.pendientes = d.pendientes.filter(x => x.ref !== p.ref)); }
-    catch (e) { return; }
+    try { await Red.enviar(p); Local.cambiar(d => { d.pendientes = d.pendientes.filter(x => x.ref !== p.ref); d.intentos.forEach(x => { if (x.ref === p.ref) x.enviado = true; }); }); }
+    catch (e) { if (!ultimoError) ultimoError = String(e && e.message || e); return; }
   }
 }
 function textoRed(id, ok, msg) { const e = $(id); e.textContent = msg; e.classList.toggle("ko", !ok); }
@@ -1074,7 +1075,7 @@ async function final() {
   const bonus = (supera ? cfg.bonus : 0) + (perfecto ? cfg.perfecto : 0), puntos = E.puntos + bonus;
   const antes = desbloqueado(E.nivel + 1) || E.nivel === 3;
   const intento = { alumno: E.nombre, nivel: E.nivel, aciertos: ok, puntos, ref: Date.now().toString(36) + Math.random().toString(36).slice(2, 7) };
-  Local.cambiar(d => { d.intentos.push({ alumno: intento.alumno, nivel: intento.nivel, aciertos: ok, puntos }); });
+  Local.cambiar(d => { d.intentos.push({ alumno: intento.alumno, nivel: intento.nivel, aciertos: ok, puntos, ref: intento.ref }); d.pendientes.push(intento); });
   E.progreso[E.nivel] = Math.max(E.progreso[E.nivel], ok); E.totales.puntos += puntos; E.totales.partidas++;
 
   $("final-info").textContent = E.nombre + " · Nivel " + E.nivel + " · " + cfg.nombre;
@@ -1102,10 +1103,9 @@ async function final() {
   const env = $("envio");
   if (!Red.activa) { env.textContent = "⚠ Clasificación sin conectar: los puntos se han guardado solo en este dispositivo."; return; }
   env.textContent = "⏳ Enviando tus puntos a la clasificación…";
-  Local.cambiar(d => d.pendientes.push(intento));
-  await vaciarPendientes();
+  ultimoError = ""; await vaciarPendientes();
   const quedan = Local.datos().pendientes.some(p => p.ref === intento.ref);
-  if (quedan) { env.textContent = "⚠ No hay conexión. Tus puntos se enviarán automáticamente la próxima vez que entres."; return; }
+  if (quedan) { env.textContent = "⚠ No se han podido enviar tus puntos todavía. Se enviarán automáticamente la próxima vez que entres." + (ultimoError ? " (Detalle para el docente: " + ultimoError + ")" : ""); return; }
   try {
     const r = await Red.ranking(), pos = r.findIndex(x => x.alumno === E.nombre);
     const yo = r[pos]; if (yo) $("st-total").textContent = fmt(yo.puntos);
@@ -1200,6 +1200,18 @@ document.addEventListener("keydown", e => {
   if (E.fase === "pregunta" && LETRAS.includes(k)) { e.preventDefault(); responder(k); return; }
   if (E.fase === "respondida" && e.key === "Enter" && document.activeElement !== $("btn-sig")) { e.preventDefault(); siguiente(); }
 });
+(function recuperar() {
+  Local.cambiar(d => {
+    if (d.recuperado) return;
+    d.intentos.forEach(x => {
+      if (x.ref) return;
+      const enCola = d.pendientes.some(p => p.alumno === x.alumno && p.nivel === x.nivel && p.aciertos === x.aciertos && p.puntos === x.puntos);
+      x.ref = "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      if (!enCola) d.pendientes.push({ alumno: x.alumno, nivel: x.nivel, aciertos: x.aciertos, puntos: x.puntos, ref: x.ref });
+    });
+    d.recuperado = true;
+  });
+})();
 prepararInicio();
 vaciarPendientes();
 </script>
